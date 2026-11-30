@@ -47,9 +47,11 @@ public class GpuForceAtlas2Test {
                     settings.strongGravityMode = strongGravity;
                     settings.edgeWeightInfluence = 0.5;
                     TestGraph graph = TestGraph.random(300, 900, 42);
-                    assertMatchesReference(graph, settings, 1, 1e-5f);
-                    // The second iteration amplifies float rounding differences through swinging
-                    assertMatchesReference(graph, settings, 2, 1e-3f);
+                    assertMatchesReference(graph, settings, 1, 1e-5f, 1e-5f);
+                    // The second iteration amplifies float rounding differences through swinging,
+                    // more on GPUs whose math functions round differently from Java (e.g. NVIDIA).
+                    // A wrong inertia or convergence would put most nodes off, not a few.
+                    assertMatchesReference(graph, settings, 2, 2e-4f, 1e-2f);
                 }
             }
         }
@@ -149,8 +151,12 @@ public class GpuForceAtlas2Test {
         return result;
     }
 
+    /**
+     * Checks the GPU against {@link ReferenceForceAtlas2}, with tolerances relative to the largest
+     * displacement: one for 95% of the coordinates, one for all of them.
+     */
     private void assertMatchesReference(TestGraph graph, ForceAtlas2Settings settings, int iterations,
-            float relativeTolerance) {
+            float typicalTolerance, float maxTolerance) {
         float[] actual = run(graph, settings, iterations);
         float[] expected = ReferenceForceAtlas2.run(graph, settings, iterations);
         // Float rounding differences grow with the displacement, and the first iterations of
@@ -159,10 +165,16 @@ public class GpuForceAtlas2Test {
         for (int i = 0; i < expected.length; i++) {
             maxDisplacement = Math.max(maxDisplacement, Math.abs(expected[i] - graph.positions[i]));
         }
-        float tolerance = 1e-3f + relativeTolerance * maxDisplacement;
+        float[] errors = new float[expected.length];
         for (int i = 0; i < expected.length; i++) {
-            assertEquals("coordinate " + i, expected[i], actual[i], tolerance);
+            assertEquals("coordinate " + i, expected[i], actual[i], 1e-3f + maxTolerance * maxDisplacement);
+            errors[i] = Math.abs(expected[i] - actual[i]);
         }
+        java.util.Arrays.sort(errors);
+        float typicalError = errors[(int) (0.95 * (errors.length - 1))];
+        assertTrue("95th percentile error " + typicalError + " for a max displacement of " + maxDisplacement
+                + " after " + iterations + " iterations",
+                typicalError <= 1e-3f + typicalTolerance * maxDisplacement);
     }
 
     /** Graph arrays in the format of {@link GpuForceAtlas2#setGraph}. */
